@@ -11,8 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Aroson1/gonova/internal/auth"
 	"github.com/Aroson1/gonova/internal/config"
 	"github.com/Aroson1/gonova/internal/core"
+	httphandlers "github.com/Aroson1/gonova/internal/http"
+	"github.com/Aroson1/gonova/internal/ratelimit"
 )
 
 const (
@@ -45,10 +48,39 @@ func main() {
 		log.Fatalf("Failed to create load balancer: %v", err)
 	}
 
+	// Create metrics collector
+	metricsCollector := httphandlers.NewMetricsCollector()
+
+	// Create health checker
+	healthChecker := core.NewHealthChecker(cfg, lb)
+	healthChecker.Start()
+	defer healthChecker.Stop()
+
+	// Create middleware stack
+	var handler http.Handler = lb
+
+	// Add metrics middleware
+	metricsMiddleware := httphandlers.NewMetricsMiddleware(metricsCollector)
+	handler = metricsMiddleware.Handler(handler)
+
+	// Add rate limiting middleware
+	rateLimitMiddleware := ratelimit.NewMiddleware(cfg)
+	handler = rateLimitMiddleware.Handler(handler)
+
+	// Add authentication middleware
+	authMiddleware := auth.NewAuthMiddleware(cfg)
+	handler = authMiddleware.Handler(handler)
+
+	// Create a mux for additional endpoints
+	mux := http.NewServeMux()
+	mux.Handle("/", handler)
+	mux.HandleFunc("/metrics", httphandlers.MetricsHandler(metricsCollector))
+	mux.HandleFunc("/login", authMiddleware.LoginHandler)
+
 	// Create HTTP server
 	server := &http.Server{
 		Addr:         fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
-		Handler:      lb,
+		Handler:      mux,
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
 		IdleTimeout:  cfg.Server.IdleTimeout,
@@ -57,6 +89,9 @@ func main() {
 	// Start server in a goroutine
 	go func() {
 		log.Printf("Starting %s %s on %s", appName, version, server.Addr)
+		log.Printf("Health endpoint: http://%s/health", server.Addr)
+		log.Printf("Metrics endpoint: http://%s/metrics", server.Addr)
+		log.Printf("Login endpoint: http://%s/login", server.Addr)
 
 		if cfg.Server.TLS.Enabled {
 			if err := server.ListenAndServeTLS(cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile); err != nil && err != http.ErrServerClosed {

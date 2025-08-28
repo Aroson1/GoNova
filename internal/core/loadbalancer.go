@@ -88,7 +88,7 @@ func (lb *LoadBalancer) createBackend(cfg config.BackendConfig) (*Backend, error
 		Weight:  cfg.Weight,
 		Enabled: cfg.Enabled,
 		Health: HealthStatus{
-			Healthy:   true, // Assume healthy initially
+			Healthy:   true, // Assuming healthy initially
 			LastCheck: "N/A",
 		},
 	}, nil
